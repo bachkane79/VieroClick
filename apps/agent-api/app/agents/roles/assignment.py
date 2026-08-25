@@ -329,8 +329,19 @@ async def run(project_id: str | None = None, payload: dict | None = None) -> dic
         logger.error("Assignment generation failed: %s", e)
         return {"ok": False, "error": f"Assignment LLM call failed: {e}"}
 
-    if not result or "assignments" not in result:
+    # Two distinct failures used to share one message, which made them
+    # indistinguishable in the UI: the response not parsing at all, versus it
+    # parsing fine but omitting the `assignments` key.
+    if not result:
+        logger.error("Assignment: could not extract JSON (response head: %r)", llm_response[:300])
         return {"ok": False, "error": "LLM response was not valid JSON."}
+    if not isinstance(result, dict) or "assignments" not in result:
+        keys = list(result.keys()) if isinstance(result, dict) else type(result).__name__
+        logger.error("Assignment: JSON parsed but no 'assignments' key (got %s)", keys)
+        return {
+            "ok": False,
+            "error": f"LLM returned JSON without an 'assignments' key (got: {keys}).",
+        }
 
     resp = await vieroc.apply_assignments(project_id, result, dispatch_id=dispatch_id)
     if resp and resp.get("ok"):

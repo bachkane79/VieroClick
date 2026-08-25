@@ -26,6 +26,27 @@ class Settings(BaseSettings):
     # settings so switching key/effort is a config change, not a code change.
     llm_thinking_enabled: bool = True
     llm_reasoning_effort: str = "high"
+    # NOTE: no `max_tokens` is sent. A ceiling was tried (16k) and it turned a
+    # capacity problem into a correctness one: output scales with plan size
+    # (~290 tok/task), so past ~55 tasks the planner's JSON was cut mid-object,
+    # came back with finish_reason="length", and failed in extract_json_payload
+    # as the generic "LLM response was not valid JSON" — the input was paid for
+    # and the run produced nothing. Runaway generation is bounded by
+    # llm_request_timeout_s below, which is the guard that actually works;
+    # output length is a prompt/context concern, not a config one.
+    #
+    # Fail before Cloudflare does. api.xkiro.com sits behind Cloudflare, which
+    # returns 504 at ~530s; a request that reaches that point has already burned
+    # nine minutes and still has to fall back, so cut it off early enough that
+    # primary + fallback together stay under the cap.
+    llm_request_timeout_s: float = 200.0
+    # Used when the primary model exhausts its retries with an empty completion or
+    # a gateway timeout. Measured: deepseek-v4-pro could not finish a planning run
+    # at all (504 at high AND medium reasoning effort, empty completion with
+    # thinking off), while v4-flash produced a complete, schema-valid plan. Keeping
+    # a different-model fallback means one degraded model no longer stops the
+    # agents — which is what happened here.
+    llm_fallback_model: str = "deepseek/deepseek-v3.2"
 
     # Embeddings still use the company Gemini API (native google-genai)
     gemini_api_key: str = ""

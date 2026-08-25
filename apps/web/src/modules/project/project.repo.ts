@@ -134,6 +134,13 @@ export async function addMember(values: ProjectMemberInsert, exec: Executor = db
   return row!;
 }
 
+/** Multi-row variant of `addMember`. One round-trip regardless of member count —
+ *  project creation used to loop `addMember`, paying a full Neon RTT per member. */
+export async function addMembers(values: ProjectMemberInsert[], exec: Executor = db) {
+  if (values.length === 0) return [];
+  return exec.insert(projectMembers).values(values).returning();
+}
+
 export async function seedDefaultStatuses(projectId: string, exec: Executor = db) {
   await exec.insert(taskStatuses).values(DEFAULT_STATUSES.map((s) => ({ ...s, projectId })));
 }

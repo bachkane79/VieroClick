@@ -16,14 +16,17 @@ export const listMyWorkspaces = cache(async function listMyWorkspaces() {
   return getOrSetCache(`my_workspaces:${userId}`, () => repo.listForUser(userId));
 });
 
-export async function getWorkspace(slug: string) {
+// `cache()` de-dupes within one render tree: the dashboard layout, the project
+// layout and the page itself all call this for the same slug, and without it
+// each paid a `getUserId()` + Redis (or Neon) round-trip of its own.
+export const getWorkspace = cache(async function getWorkspace(slug: string) {
   const userId = await getUserId();
   return getOrSetCache(`workspace_by_slug:${userId}:${slug}`, async () => {
     const ws = await repo.findBySlugForUser(slug, userId);
     if (!ws) throw new NotFoundError("Workspace");
     return ws;
   });
-}
+});
 
 export async function createWorkspace(input: unknown) {
   const data = createWorkspaceSchema.parse(input);

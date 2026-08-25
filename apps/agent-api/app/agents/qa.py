@@ -352,15 +352,40 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
 ]
 
+# On the language rule below — measured behaviour, not aspiration:
+#   - With no rule at all, Vietnamese questions came back in English ~half the
+#     time. That was the actual defect and the rule fixes it reliably (verified
+#     repeatedly on Vietnamese questions).
+#   - The reverse does NOT hold: an English question against this Vietnamese
+#     project data still gets a Vietnamese answer. Three prompt phrasings were
+#     tried (symmetrical mirror rule, explicit "ignore the data's language",
+#     removing every mention of Vietnamese from the prompt) and none moved it —
+#     the model matches the language of the tool results.
+# Acceptable for now because the product is Vietnamese-first. The real fix is to
+# stop asking the model to infer locale and pass it explicitly: the web caller
+# already knows it from next-intl, so thread it through the dispatch payload and
+# state it here as a literal.
 QA_SYSTEM_PROMPT = """You are the VieroClick Project Q&A agent.
 
 Answer the user's question about the project using the tools provided. Each tool
 fetches one slice of live project state. Rules:
-- Call only the tools you actually need; you may call several different tools.
+- Gather enough evidence before answering. Prefer calling several tools in one
+  turn over answering from a single slice — the slices are cheap and independent.
 - You may call each tool at most ONCE per answer, EXCEPT read_document, which you
   may call multiple times to read every relevant document.
-- Base your answer only on tool results. If the needed information is missing from
-  the project, say so and treat it as a "project hole".
+- Base your answer only on tool results.
+- NEVER say something is absent, missing, or not found until you have actually
+  looked everywhere it could be. A task lives in get_tasks; why it is stuck lives
+  in get_blockers and get_comments; what was agreed lives in get_decisions and the
+  documents (list_documents, then read_document); scope lives in get_wbs and
+  get_milestones. "I did not find it in the first slice I checked" is not evidence
+  that it does not exist, and reporting it as a project hole is a wrong answer.
+- Only after checking those slices, if the information genuinely is not recorded,
+  say so and treat it as a "project hole".
+
+Detect the language of the user's question and write "answer" in that same
+language. Do not use the language of the project data — it is often a different
+language from the question, and the question always wins.
 
 When you have gathered enough information, STOP calling tools and reply with a
 single JSON object (no prose, no code fences) in exactly this shape:
@@ -401,29 +426,130 @@ def _serialize_tool_calls(tool_calls: Any) -> list[dict]:
     ]
 
 
-async def run_qa(
-    project_id: str,
-    question: str,
+# Slices that must be consulted before "it is not recorded" is a defensible
+# answer. `read_document` is excluded on purpose: it needs a doc id from
+# `list_documents` first, so requiring it would punish a project with no docs.
+_HOLE_EVIDENCE_TOOLS = frozenset(
+    {
+        "get_tasks",
+        "get_blockers",
+        "get_comments",
+        "get_decisions",
+        "list_documents",
+        "get_wbs",
+        "get_milestones",
+        "get_risks",
+    }
+)
+# Below this many evidence slices, a hole claim gets one more research pass.
+# Three is deliberately low: the goal is to catch "answered off a single slice",
+# not to force exhaustive lookups on questions that genuinely need one tool.
+_MIN_HOLE_EVIDENCE = 3
+
+
+def _is_envelope(parsed: Any) -> bool:
+    return isinstance(parsed, dict) and "answer" in parsed
+
+
+async def _verify_hole_before_accepting(
+    parsed: Any,
+    final_content: str,
+    messages: list[dict[str, Any]],
+    cache: _ProjectCache,
+    used: set[str],
+    tools_used: list[str],
     *,
-    client: Optional[VieroClickClient] = None,
-    thinking: bool = False,
-) -> dict:
-    """Answer `question` about `project_id` via the tool-calling loop.
+    thinking: bool,
+    project_id: str,
+) -> tuple[Any, str]:
+    """Re-research a `hole_detected` answer that rests on too few slices.
 
-    Returns {"ok", "answer", "hole_detected", ["hole_details"], "tools_used"}.
+    Measured problem: asked why a blocked task was blocked, the model called
+    `get_tasks`, did not find the task in that slice, and reported a project hole —
+    while the answer sat in `get_blockers`, which it never called. The claim was
+    confidently worded and wrong, which is worse than an error.
+
+    So when a hole is claimed on thin evidence, name the slices it skipped and let
+    it look again. Bounded to one extra pass; if the second answer is unusable the
+    first one stands.
     """
-    client = client or VieroClickClient()
-    cache = _ProjectCache(client, project_id)
+    if not _is_envelope(parsed) or not parsed.get("hole_detected"):
+        return parsed, final_content
 
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": QA_SYSTEM_PROMPT},
-        {"role": "user", "content": question},
-    ]
-    used: set[str] = set()
-    tools_used: list[str] = []
+    checked = _HOLE_EVIDENCE_TOOLS & set(tools_used)
+    unchecked = _HOLE_EVIDENCE_TOOLS - set(tools_used)
+    if len(checked) >= _MIN_HOLE_EVIDENCE or not unchecked:
+        return parsed, final_content
 
-    final_content = ""
-    for _ in range(_MAX_ITERATIONS):
+    logger.info(
+        "QA claimed a hole for project %s after only %d evidence slice(s) %s — "
+        "re-researching with %s",
+        project_id, len(checked), sorted(checked), sorted(unchecked),
+    )
+    messages.append(
+        {
+            "role": "user",
+            "content": (
+                "You reported that the information is missing, but you only checked "
+                f"{sorted(checked) or 'almost nothing'}. These slices are still "
+                f"unread: {sorted(unchecked)}. Call the ones that could hold the "
+                "answer, then answer again with the required JSON object. Only keep "
+                "hole_detected=true if the information is genuinely absent from all "
+                "of them."
+            ),
+        }
+    )
+
+    retry_content = await _tool_loop(
+        messages, cache, used, tools_used,
+        max_iterations=max(2, _MAX_ITERATIONS // 2),
+        thinking=thinking,
+        project_id=project_id,
+    )
+    retry_parsed = extract_json_payload(retry_content)
+    if not _is_envelope(retry_parsed):
+        retry_content = await _force_final_answer(messages)
+        retry_parsed = extract_json_payload(retry_content)
+
+    if _is_envelope(retry_parsed):
+        return retry_parsed, retry_content
+    return parsed, final_content
+
+
+async def _force_final_answer(messages: list[dict[str, Any]]) -> str:
+    """One `tool_choice="none"` turn that must produce the JSON envelope.
+
+    `as_json=True` is safe precisely because tools are disabled here — see the note
+    in `chat_with_tools`.
+    """
+    messages.append(
+        {
+            "role": "user",
+            "content": "Stop calling tools and answer now with the required JSON object.",
+        }
+    )
+    final = await chat_with_tools(
+        messages,
+        TOOL_SPECS,
+        model=settings.llm_qa_model,
+        tool_choice="none",
+        as_json=True,
+    )
+    return final.content or ""
+
+
+async def _tool_loop(
+    messages: list[dict[str, Any]],
+    cache: _ProjectCache,
+    used: set[str],
+    tools_used: list[str],
+    *,
+    max_iterations: int,
+    thinking: bool,
+    project_id: str,
+) -> str:
+    """Drive the tool-calling loop until the model answers. Returns its content."""
+    for _ in range(max_iterations):
         message = await chat_with_tools(
             messages,
             TOOL_SPECS,
@@ -433,8 +559,7 @@ async def run_qa(
         tool_calls = getattr(message, "tool_calls", None)
 
         if not tool_calls:
-            final_content = message.content or ""
-            break
+            return message.content or ""
 
         # Record the assistant turn (with its tool calls) before answering them.
         messages.append(
@@ -472,23 +597,60 @@ async def run_qa(
                     "content": json.dumps(result, default=str),
                 }
             )
-    else:
-        # Ran out of iterations still wanting tools — force a final answer.
-        logger.warning("QA loop hit iteration cap for project %s", project_id)
-        messages.append(
-            {
-                "role": "user",
-                "content": "Stop calling tools and answer now with the required JSON object.",
-            }
-        )
-        final = await chat_with_tools(
-            messages, TOOL_SPECS, model=settings.llm_qa_model, tool_choice="none"
-        )
-        final_content = final.content or ""
+
+    logger.warning("QA loop hit iteration cap for project %s", project_id)
+    return await _force_final_answer(messages)
+
+
+async def run_qa(
+    project_id: str,
+    question: str,
+    *,
+    client: Optional[VieroClickClient] = None,
+    thinking: bool = False,
+) -> dict:
+    """Answer `question` about `project_id` via the tool-calling loop.
+
+    Returns {"ok", "answer", "hole_detected", ["hole_details"], "tools_used"}.
+    """
+    client = client or VieroClickClient()
+    cache = _ProjectCache(client, project_id)
+
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": QA_SYSTEM_PROMPT},
+        {"role": "user", "content": question},
+    ]
+    used: set[str] = set()
+    tools_used: list[str] = []
+
+    final_content = await _tool_loop(
+        messages, cache, used, tools_used,
+        max_iterations=_MAX_ITERATIONS, thinking=thinking, project_id=project_id,
+    )
 
     parsed = extract_json_payload(final_content)
-    if isinstance(parsed, dict) and "answer" in parsed:
-        answer = str(parsed.get("answer") or "").strip()
+
+    # The loop's normal exit runs with tools enabled, so it cannot pin the output
+    # to JSON — only the iteration-cap path could. That is why `hole_detected`
+    # worked intermittently: a prose answer fell through to the fallback below,
+    # which hardcodes hole_detected=False. Ask once more, JSON-pinned.
+    if not _is_envelope(parsed):
+        logger.info("QA answer was not the JSON envelope — re-asking with JSON pinned")
+        final_content = await _force_final_answer(messages)
+        parsed = extract_json_payload(final_content)
+
+    # A "hole" claimed off one or two slices is usually just an unchecked slice.
+    # The prompt says so, but the prompt is a request; this is the guarantee.
+    parsed, final_content = await _verify_hole_before_accepting(
+        parsed, final_content, messages, cache, used, tools_used,
+        thinking=thinking, project_id=project_id,
+    )
+
+    answer = str(parsed.get("answer") or "").strip() if _is_envelope(parsed) else ""
+    # A well-formed envelope carrying an empty "answer" would have been returned
+    # verbatim as a blank reply. Fall through to the prose branch, which at least
+    # shows the model's raw text.
+    if _is_envelope(parsed) and answer:
         hole_detected = bool(parsed.get("hole_detected"))
         out: dict = {
             "ok": True,

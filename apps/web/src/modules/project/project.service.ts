@@ -107,7 +107,12 @@ export const getProject = cache(async function getProject(workspaceId: string, p
 export async function createProject(workspaceId: string, input: unknown) {
   const data = createProjectSchema.parse(input);
 
-  return requireScopedActor(workspaceId, undefined, async (ctx, exec) => {
+  // `dispatchAgent` must run AFTER the withActor transaction commits, so it is
+  // resolved here and fired below rather than inside the scoped callback — see
+  // the note at the dispatch site.
+  let pendingDispatch: { projectId: string; projectName: string; userId: string } | null = null;
+
+  const created = await requireScopedActor(workspaceId, undefined, async (ctx, exec) => {
     assertCanCreateProject(ctx);
 
     const leadMemberId = data.leadMemberId ?? ctx.workspaceMemberId;
@@ -151,17 +156,16 @@ export async function createProject(workspaceId: string, input: unknown) {
         tx
       );
 
-      for (const [workspaceMemberId, role] of memberRoles) {
-        await repo.addMember(
-          {
-            projectId: project.id,
-            workspaceMemberId,
-            role,
-            allocationPercent: 100,
-          },
-          tx
-        );
-      }
+      // One multi-row insert instead of one round-trip per member.
+      await repo.addMembers(
+        [...memberRoles].map(([workspaceMemberId, role]) => ({
+          projectId: project.id,
+          workspaceMemberId,
+          role,
+          allocationPercent: 100,
+        })),
+        tx
+      );
 
       await repo.seedDefaultStatuses(project.id, tx);
       await events.projectCreated(tx, ctx, project);
@@ -191,24 +195,40 @@ export async function createProject(workspaceId: string, input: unknown) {
     // AI Leader OFF → manual project, no agents dispatched. The user can flip it
     // on later from the overview banner (which dispatches planning then).
     if (data.aiEnabled) {
-      void dispatchAgent({
-        targetRole: "planning",
-        senderRole: "assignment",
+      pendingDispatch = {
         projectId: project.id,
-        message:
-          "A new VieroClick project was created. Generate and apply the implementation plan.",
-        actorUserId: ctx.userId,
-        payload: {
-          projectName: project.name,
-          createdBy: ctx.userId,
-        },
-      }).catch((error) => {
-        console.error("Failed to dispatch planning agent after project creation:", error);
-      });
+        projectName: project.name,
+        userId: ctx.userId,
+      };
     }
 
     return project;
   });
+
+  // Fired only once the withActor transaction has COMMITTED. `requireScopedActor`
+  // keeps one transaction open for its whole callback, so dispatching from inside
+  // it used to run `dispatchAgent`'s `agent_jobs` insert — which goes through the
+  // separate owner `db` connection — against a project row that was still
+  // uncommitted and therefore invisible: every AI-enabled project creation died on
+  // `agent_jobs_project_id_projects_id_fk` and planning silently never ran.
+  //
+  // Deliberately not awaited: the planning role is a full LLM run and
+  // `dispatchAgent` blocks until it finishes. The caller only needs the project.
+  if (pendingDispatch) {
+    const { projectId, projectName, userId } = pendingDispatch;
+    void dispatchAgent({
+      targetRole: "planning",
+      senderRole: "assignment",
+      projectId,
+      message: "A new VieroClick project was created. Generate and apply the implementation plan.",
+      actorUserId: userId,
+      payload: { projectName, createdBy: userId },
+    }).catch((error) => {
+      console.error("Failed to dispatch planning agent after project creation:", error);
+    });
+  }
+
+  return created;
 }
 
 /**

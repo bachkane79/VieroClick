@@ -4,7 +4,7 @@ import { z } from "zod";
 import { db } from "@vieroc/db";
 import { getUserId, requireActor } from "@/server/lib/context";
 import { NotFoundError, ValidationError } from "@/server/lib/errors";
-import { invalidateCache, invalidateCachePattern } from "@/server/lib/cache";
+import { getOrSetCache, invalidateCache, invalidateCachePattern } from "@/server/lib/cache";
 import * as repo from "./organization.repo";
 
 const createOrgSchema = z.object({
@@ -29,10 +29,14 @@ function slugify(name: string): string {
   );
 }
 
+// Rendered by the dashboard layout, i.e. on literally every authenticated page.
+// React `cache()` only de-dupes within one render, so this was a Neon round-trip
+// (~170ms) per navigation. Mirror listMyWorkspaces and back it with Redis too —
+// every mutation below already invalidates `my_organizations:`.
 export const listMyOrganizations = cache(async function listMyOrganizations() {
   const userId = await getUserId();
   if (!userId) return [];
-  return repo.listForUser(userId);
+  return getOrSetCache(`my_organizations:${userId}`, () => repo.listForUser(userId));
 });
 
 export async function createOrganization(input: unknown) {
@@ -52,11 +56,13 @@ export async function createOrganization(input: unknown) {
     }
   }
 
-  return db.transaction(async (tx) => {
+  const org = await db.transaction(async (tx) => {
     const org = await repo.create({ name: data.name, slug, ownerId: userId }, tx);
     await repo.addMember({ organizationId: org.id, userId, role: "owner" }, tx);
     return org;
   });
+  await invalidateCache(`my_organizations:${userId}`);
+  return org;
 }
 
 export const getOrganization = cache(async function getOrganization(slug: string) {
@@ -109,5 +115,8 @@ export async function attachWorkspaceToOrg(p: { workspaceId: string; organizatio
   // The sidebar reads workspace→org grouping from these persistent caches.
   await invalidateCache(`my_workspaces:${userId}`);
   await invalidateCachePattern(`workspace_by_slug:${userId}:`);
+  // This adds every workspace member to the org, so it changes `my_organizations`
+  // for users other than the caller — invalidate by prefix, not by userId.
+  await invalidateCachePattern(`my_organizations:`);
   return result;
 }

@@ -113,6 +113,13 @@
       "when": 1784999150901,
       "tag": "0015_clear_sway",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1785831162287,
+      "tag": "0016_military_star_brand",
+      "breakpoints": true
     }
   ]
 }

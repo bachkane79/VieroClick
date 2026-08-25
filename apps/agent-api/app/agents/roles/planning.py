@@ -219,6 +219,10 @@ async def run(project_id: str | None = None, payload: dict | None = None) -> dic
         return {"ok": False, "error": f"Planning LLM call failed: {e}"}
 
     if not plan:
+        logger.error(
+            "Planning: could not extract JSON from a %d-char response (head: %r)",
+            len(llm_response or ""), (llm_response or "")[:300],
+        )
         return {"ok": False, "error": "LLM response was not valid JSON."}
 
     resp = await vieroc.apply_plan(

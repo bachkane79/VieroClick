@@ -187,7 +187,13 @@ export function ProjectNav({ slug, projectId }: Props) {
               ref={dock.setItemRef(i)}
               style={dockStyle(i)}
               href={`${base}/${tab.path}`}
-              prefetch={true}
+              // Every tab target is a `force-dynamic` route, so `prefetch={true}`
+              // does not warm a static shell — it triggers a full server render
+              // of that tab. With 6+ tabs in the viewport that was 6+ complete
+              // dashboard/board/analytics renders (each ~10-20 Neon round-trips)
+              // fired on arrival, for tabs the user never clicks. `false` keeps
+              // navigation on-demand; `loading.tsx` already covers the wait.
+              prefetch={false}
               className={cn(
                 "group relative flex h-10 items-center gap-1.5 whitespace-nowrap px-3 text-[13px] font-medium transition-[transform,color] duration-100 ease-out will-change-transform",
                 active

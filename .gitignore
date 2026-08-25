@@ -2,7 +2,11 @@
 .env
 .env.local
 .env.*.local
-.env.bak*
+# Any env backup, at any depth. `.env.bak*` + `*.bak` missed the shape
+# `apps/web/.env.local.bak.sydney`, leaving a file full of live secrets
+# untracked-but-visible in the tree.
+**/.env*.bak*
+**/.env.bak*
 *.bak
 !.env.example
 

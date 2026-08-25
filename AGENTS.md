@@ -140,7 +140,26 @@ Key variables (see `.env.example` for the full list):
 
 SQL migrations in `packages/db/migrations/` are the **single source of truth** for the schema. The Drizzle schema (`packages/db/src/schema/`) must match the SQL. The Python service reads the same Postgres database using raw SQLAlchemy — it never uses Drizzle.
 
-Migration gotcha: `migrations/meta/_journal.json` is what `pnpm db:migrate` actually replays, and it tracks only two entries — the `0000_previous_ultimates` baseline and `0001_premium_gamora` (dead-letter, telegram tables, `agent_autonomy`/`agent_confidence_threshold` on projects, comment threads). The other named `.sql` files in that dir (`0000_initial_schema.sql` and `0001_notifications`–`0006_telegram_pending_actions`) are legacy, un-journaled history — `db:migrate` won't apply them. For dev, `pnpm db:push` reconciles the live Neon DB to the Drizzle schema directly. Regenerate via `pnpm db:generate` after schema edits rather than hand-editing the journal.
+`migrations/meta/_journal.json` is what `pnpm db:migrate` replays. It now tracks a
+contiguous `0000_previous_ultimates` … `0016_military_star_brand`, and the live DB's
+`drizzle.__drizzle_migrations` matches — so **`pnpm db:migrate` is the normal path** and
+provisioning a brand-new database is just `ALLOW_PROD_MIGRATION=1 pnpm --filter @vieroc/db
+db:migrate` followed by `node packages/db/scripts/setup-rls-role.mjs`. `0005_wp_c6_rls_foundation.sql`
+is journaled, so the `app_runtime` role and the RLS policies come with it; only the role's
+*password* is set out-of-band by that script.
+
+**Do not hand-write additive DDL as a one-off script.** That was the old advice and it cost
+us: `users.password_hash`, `member_profiles.*_seed`, `leader_reports.source_update_ids` and
+the whole `project_member_scores` table existed only in `scripts/apply-*.mjs` /
+`reset-and-apply-password-auth.mjs`, in no migration at all. The drift was invisible on the
+one long-lived database and only surfaced when a fresh DB was provisioned and auth broke on a
+missing column. Migration `0016` back-fills all of it; those scripts are now spent history.
+Run `pnpm db:generate` after every schema edit and commit the generated `.sql` + snapshot.
+
+`pnpm db:push` remains available but is the fallback, not the default: it only syncs
+tables/columns (never roles or RLS policies) and it stalls on an unrelated `daily_updates`
+truncate prompt. Use `db:generate` + `db:migrate` instead. After any schema change, confirm
+`pnpm db:generate` prints "No schema changes, nothing to migrate" — that is the drift check.
 
 The `timestamptz` column helper lives in `packages/db/src/schema/_helpers.ts` because Drizzle has no native `timestamptz` builder. All schema files import it from there; never from `drizzle-orm/pg-core`.
 
