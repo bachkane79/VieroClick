@@ -56,10 +56,6 @@ services:
       # build (slower SSR, no production fast paths). Pin it back here;
       # `environment:` wins over `env_file:`.
       NODE_ENV: production
-      # Re-enable the passwordless dev-bypass login on this deployment.
-      # WARNING: anyone reaching the site can sign in as any email.
-      # (Explicit, so it survives NODE_ENV=production above.)
-      ALLOW_DEV_BYPASS: "true"
     depends_on:
       redis:
         condition: service_started
