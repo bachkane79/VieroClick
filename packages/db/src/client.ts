@@ -1,15 +1,23 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { Pool, neonConfig } from "@neondatabase/serverless";
-import { drizzle } from "drizzle-orm/neon-serverless";
+import { Pool } from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
-import ws from "ws";
 import * as schema from "./schema/index";
 
-// The Neon WebSocket transport needs a WebSocket constructor in Node (<22).
-// Using the Pool/WebSocket driver (not neon-http) because interactive
-// transactions — required by the service-layer mutation flow — are only
-// supported over WebSockets.
-neonConfig.webSocketConstructor = globalThis.WebSocket ?? ws;
+// Driver: node-postgres (`pg`), not @neondatabase/serverless.
+//
+// The Neon serverless driver speaks Neon's own WebSocket proxy protocol, so it
+// only ever talks to a Neon endpoint — pointing it at a plain Postgres is a
+// hard failure. `pg` speaks the standard Postgres wire protocol, which reaches
+// *both* the local container (infra/docker-compose.yml, host port 15988) and a
+// Neon endpoint over TCP. Nothing here needs the serverless driver: this runs
+// as a long-lived Node process in Docker, not per-invocation on an edge runtime
+// where raw TCP is unavailable. Interactive transactions — required by the
+// service-layer mutation flow (§4.3) — work natively over TCP, which is the
+// reason the Pool/WebSocket driver was chosen over neon-http originally.
+//
+// SSL is resolved from the connection string: `pg` honours `sslmode=require`,
+// so a Neon URL still negotiates TLS while the local URL connects plaintext.
 
 function createDb() {
   if (!process.env.DATABASE_URL) {
@@ -19,11 +27,13 @@ function createDb() {
   const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
     // Conservative default: this runs as a long-lived Node process (Docker),
-    // not per-invocation serverless, and Neon caps concurrent connections per
-    // plan. Raise via env if real traffic justifies it; prefer switching
-    // DATABASE_URL to Neon's pooled endpoint over raising max further.
+    // not per-invocation serverless. Raise via env if real traffic justifies it.
     max: Number(process.env.DB_POOL_MAX ?? 10),
-    idleTimeoutMillis: Number(process.env.DB_POOL_IDLE_TIMEOUT_MS ?? 30000),
+    // Held over from the Neon deployment, where opening a connection cost ~1.8s
+    // (TLS + WS upgrade + auth across ~170ms RTT) and a 30s idle timeout meant a
+    // low-traffic app reopened one on nearly every request. Against local
+    // Postgres the reconnect is cheap, but a long idle timeout costs nothing.
+    idleTimeoutMillis: Number(process.env.DB_POOL_IDLE_TIMEOUT_MS ?? 300_000),
     connectionTimeoutMillis: Number(process.env.DB_POOL_CONN_TIMEOUT_MS ?? 10000),
   });
   // TODO(WP-G3): expose pool health metrics (pool.totalCount/idleCount) via the readiness endpoint.
@@ -78,7 +88,8 @@ function createAppRuntimeDb() {
   const pool = new Pool({
     connectionString: process.env.DATABASE_APP_URL,
     max: Number(process.env.DB_POOL_MAX ?? 10),
-    idleTimeoutMillis: Number(process.env.DB_POOL_IDLE_TIMEOUT_MS ?? 30000),
+    // Same reasoning as createDb() above — see the idleTimeoutMillis note there.
+    idleTimeoutMillis: Number(process.env.DB_POOL_IDLE_TIMEOUT_MS ?? 300_000),
     connectionTimeoutMillis: Number(process.env.DB_POOL_CONN_TIMEOUT_MS ?? 10000),
   });
   return drizzle(pool, { schema });

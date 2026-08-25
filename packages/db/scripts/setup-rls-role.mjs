@@ -15,8 +15,9 @@ import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import * as dotenv from "dotenv";
 import * as path from "node:path";
-import { Pool, neonConfig } from "@neondatabase/serverless";
-import ws from "ws";
+// node-postgres, not the Neon serverless driver: the local Postgres in
+// infra/docker-compose.yml speaks the standard wire protocol (see src/client.ts).
+import { Pool } from "pg";
 
 const ROOT_ENV = path.resolve(import.meta.dirname, "../../../.env");
 const WEB_ENV_LOCAL = path.resolve(import.meta.dirname, "../../../apps/web/.env.local");
@@ -24,7 +25,6 @@ const WEB_ENV_LOCAL = path.resolve(import.meta.dirname, "../../../apps/web/.env.
 dotenv.config({ path: ROOT_ENV });
 dotenv.config({ path: WEB_ENV_LOCAL });
 
-neonConfig.webSocketConstructor = ws;
 
 const ownerUrl = process.env.DATABASE_URL;
 if (!ownerUrl) {

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import * as dotenv from "dotenv";
 import * as path from "node:path";
-import { Pool, neonConfig } from "@neondatabase/serverless";
-import ws from "ws";
+// node-postgres, not the Neon serverless driver: the local Postgres in
+// infra/docker-compose.yml speaks the standard wire protocol (see src/client.ts).
+import { Pool } from "pg";
 
 dotenv.config({ path: path.resolve(import.meta.dirname, "../../../.env") });
 dotenv.config({ path: path.resolve(import.meta.dirname, "../../../.env.local") });
-neonConfig.webSocketConstructor = ws;
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 

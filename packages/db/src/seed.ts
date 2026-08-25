@@ -1,6 +1,11 @@
 import * as dotenv from "dotenv";
 import * as path from "path";
-dotenv.config({ path: path.resolve(__dirname, "../../../.env.local") });
+// Same fix as drizzle.config.ts: the root `.env` is this repo's only
+// committed-convention env file, but this read only `.env.local` — a file that
+// does not exist at the root — so every db:seed failed with "DATABASE_URL is
+// required". Load both, `.env.local` last so it still wins.
+dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
+dotenv.config({ path: path.resolve(__dirname, "../../../.env.local"), override: true });
 
 import { db, users, workspaces, workspaceMembers, projects, taskStatuses } from "./index";
 

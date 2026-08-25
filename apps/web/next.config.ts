@@ -9,13 +9,17 @@ const isDev = process.env.NODE_ENV !== "production";
 // scripts and styles (no nonce pipeline here), so script/style keep
 // 'unsafe-inline'; dev additionally needs 'unsafe-eval' + ws: for HMR. Everything
 // else is locked to 'self' plus the avatar CDNs already allowed for <img>.
+// Cloudflare proxies this domain and injects its Web Analytics beacon from
+// static.cloudflareinsights.com (RUM data posts to cloudflareinsights.com), so
+// both origins are allowlisted — without them the browser blocks the beacon and
+// traffic numbers go dark. Nothing else in the app loads a third-party script.
 const csp = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
+  `script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com${isDev ? " 'unsafe-eval'" : ""}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https://*.googleusercontent.com https://avatars.githubusercontent.com",
   "font-src 'self' data:",
-  `connect-src 'self'${isDev ? " ws: wss:" : ""}`,
+  `connect-src 'self' https://cloudflareinsights.com${isDev ? " ws: wss:" : ""}`,
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",

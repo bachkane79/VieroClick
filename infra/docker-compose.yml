@@ -1,6 +1,45 @@
 name: vieroclick
 
+# Local Postgres replaces the Neon dependency for development. Host port is
+# 15988 (echoing nginx's 1988) — 5432 and 55432 were already taken on this
+# machine, and an unusual port keeps a stray `psql` from hitting it by accident.
+# Containers reach it as `postgres:5432` on the compose network; the host
+# toolchain (drizzle-kit, pnpm dev) uses localhost:15988 via the root .env.
+x-db-env: &db-env
+  DATABASE_URL: postgresql://click:click_local_dev@postgres:5432/click
+  DATABASE_APP_URL: postgresql://app_runtime:app_runtime_local_dev@postgres:5432/click
+
 services:
+  postgres:
+    # pgvector/pgvector, not stock postgres: migration 0000 opens with
+    # `CREATE EXTENSION IF NOT EXISTS vector`, which Neon ships by default but
+    # the official image does not — it fails with "Could not open extension
+    # control file vector.control". This image is upstream Postgres 17 with
+    # pgvector preinstalled. (Debian-based, so no -alpine variant.)
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: click
+      POSTGRES_PASSWORD: click_local_dev
+      POSTGRES_DB: click
+      # Deterministic collation so index ordering matches across rebuilds.
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    ports:
+      # Bound to loopback, not 0.0.0.0: this host also serves production, and a
+      # published port would expose Postgres to anything that can reach the box
+      # using the credentials sitting in this file. Containers do not use this
+      # mapping — they reach the DB as `postgres:5432` over the compose network.
+      # It exists only for host tooling (drizzle-kit, psql, pnpm dev).
+      - "127.0.0.1:15988:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      # Dependent services gate on this: migrations and the web app both fail
+      # hard if they connect before initdb has finished.
+      test: ["CMD-SHELL", "pg_isready -U click -d click"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
   web:
     build:
       context: ../
@@ -8,11 +47,24 @@ services:
     env_file:
       - ../.env
     environment:
+      # `.env` points at localhost:15988 for host tooling; inside the network the
+      # DB is `postgres:5432`. `environment:` wins over `env_file:`.
+      <<: *db-env
+      # The image is a production `next build` standalone bundle, but `.env`
+      # carries NODE_ENV=development for host-side tooling and env_file overrides
+      # the Dockerfile's ENV — so the server was running the React development
+      # build (slower SSR, no production fast paths). Pin it back here;
+      # `environment:` wins over `env_file:`.
+      NODE_ENV: production
       # Re-enable the passwordless dev-bypass login on this deployment.
       # WARNING: anyone reaching the site can sign in as any email.
+      # (Explicit, so it survives NODE_ENV=production above.)
       ALLOW_DEV_BYPASS: "true"
     depends_on:
-      - redis
+      redis:
+        condition: service_started
+      postgres:
+        condition: service_healthy
 
   # Agent roles read live project state back from the web app over HTTP, so they
   # need its in-network address. Without this VIEROC_API_URL defaults to
@@ -26,10 +78,15 @@ services:
     env_file:
       - ../.env
     environment:
+      <<: *db-env
       VIEROC_API_URL: http://web:3000
     depends_on:
-      - redis
-      - web
+      redis:
+        condition: service_started
+      web:
+        condition: service_started
+      postgres:
+        condition: service_healthy
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
   worker:
@@ -38,10 +95,15 @@ services:
     env_file:
       - ../.env
     environment:
+      <<: *db-env
       VIEROC_API_URL: http://web:3000
     depends_on:
-      - redis
-      - web
+      redis:
+        condition: service_started
+      web:
+        condition: service_started
+      postgres:
+        condition: service_healthy
     command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=4
 
   scheduler:
@@ -50,10 +112,15 @@ services:
     env_file:
       - ../.env
     environment:
+      <<: *db-env
       VIEROC_API_URL: http://web:3000
     depends_on:
-      - redis
-      - web
+      redis:
+        condition: service_started
+      web:
+        condition: service_started
+      postgres:
+        condition: service_healthy
     command: celery -A app.workers.celery_app beat --loglevel=info
 
   redis:
@@ -75,3 +142,4 @@ services:
 
 volumes:
   redis_data:
+  pg_data:
