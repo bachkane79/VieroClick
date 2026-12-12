@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
 import { ShareDialog } from "@/modules/permission/components/share-dialog";
 import { useActionError } from "@/i18n/use-action-error";
+import { triggerReplanAction } from "@/modules/project/project.actions";
 import { uploadTaskAttachmentAction } from "@/modules/file/file.actions";
 import type { TaskAttachmentView } from "@/modules/file/file.view";
 import {
@@ -282,7 +283,28 @@ export function TaskDetailDrawer({
       return;
     }
 
-    toast.success(t("task.detail.toast.deleted"));
+    const reason = t("task.detail.toast.replanReason", { title: task.title });
+    toast.success(t("task.detail.toast.deleted"), {
+      description: t("task.detail.toast.replanDescription"),
+      duration: 12000,
+      action: {
+        label: t("task.detail.toast.replanAction"),
+        onClick: () => {
+          const request = triggerReplanAction({ workspaceId, projectId, reason }).then((response) => {
+            if (!response.ok) throw new Error(actionError(response));
+            router.refresh();
+            if (!response.data.dispatched || ("result" in response.data && response.data.result?.ok === false)) {
+              throw new Error(t("task.detail.toast.replanFailed"));
+            }
+          });
+          toast.promise(request, {
+            loading: t("task.detail.toast.replanRunning"),
+            success: t("task.detail.toast.replanRequested"),
+            error: (error: unknown) => error instanceof Error ? error.message : t("task.detail.toast.replanFailed"),
+          });
+        },
+      },
+    });
     onOpenChange(false);
     router.refresh();
   }

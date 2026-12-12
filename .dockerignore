@@ -14,6 +14,8 @@ __pycache__
 .mypy_cache
 .ruff_cache
 coverage
-.env.local
-.env.*.local
+.env
+.env.*
+**/.env
+**/.env.*
 *.log

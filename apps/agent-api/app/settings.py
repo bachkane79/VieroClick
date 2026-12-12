@@ -48,6 +48,11 @@ class Settings(BaseSettings):
     # agents — which is what happened here.
     llm_fallback_model: str = "deepseek/deepseek-v3.2"
 
+    # Cross-provider backup for xKiro chat requests.
+    alibaba_api_key: str = ""
+    alibaba_base_url: str = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    alibaba_model: str = "qwen3.8-flash"
+
     # Embeddings still use the company Gemini API (native google-genai)
     gemini_api_key: str = ""
     gemini_base_url: str = ""

@@ -90,7 +90,7 @@ export function LandingHero() {
 
             <div className="mt-9 flex flex-wrap items-center gap-3">
               <CtaDark href="/register">{t("ctaPrimary")}</CtaDark>
-              <CtaGhost href="#views">{t("ctaSecondary")}</CtaGhost>
+              <CtaGhost href="/demo">{t("ctaDemo")}</CtaGhost>
             </div>
 
             <p className="mt-5 text-[13px] text-text-secondary">

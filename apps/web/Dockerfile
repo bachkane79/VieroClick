@@ -46,7 +46,10 @@ WORKDIR /app
 COPY --from=deps /app ./
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED 1
-RUN pnpm --filter @vieroc/web build
+# Next.js loads the auth config while collecting page data. Use an ephemeral
+# build secret and let Compose supply the real secret when the server starts.
+RUN AUTH_SECRET="$(node -p "require('node:crypto').randomBytes(32).toString('hex')")" \
+      pnpm --filter @vieroc/web build
 
 FROM base AS runner
 WORKDIR /app

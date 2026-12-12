@@ -24,15 +24,18 @@ function stampRequestId(req: NextRequest) {
 //     user after account deletion / a DB wipe). The pages themselves redirect a
 //     genuinely signed-in user using a DB-verified session, so a stale token can
 //     still reach the sign-in form instead of looping.
-//   - "/" — the marketing root, the product's only public page. Matched exactly:
+//   - "/" — the marketing root, the public marketing page. Matched exactly:
 //     a `startsWith` would expose every route under it. `app/page.tsx` sends
 //     signed-in visitors on to /dashboard itself, so this stays a pure
 //     "anonymous traffic may render `/`" exception and nothing more.
+//   - /demo — standalone, seeded workspace with client-side state.
 function isSessionFreePath(pathname: string) {
   return (
     pathname.startsWith("/api") ||
     pathname.startsWith("/login") ||
     pathname.startsWith("/register") ||
+    pathname === "/demo" ||
+    pathname === "/demo/rehearsal" ||
     pathname === "/"
   );
 }

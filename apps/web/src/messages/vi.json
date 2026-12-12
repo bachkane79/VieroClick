@@ -1162,6 +1162,12 @@
         "updated": "Đã cập nhật công việc",
         "created": "Đã tạo công việc",
         "deleted": "Đã xóa công việc",
+        "replanDescription": "Nhờ Planner kiểm tra các phụ thuộc và mốc bị ảnh hưởng.",
+        "replanAction": "Chạy Planner",
+        "replanReason": "Đã xóa công việc: {title}. Kiểm tra các phụ thuộc và mốc bị ảnh hưởng.",
+        "replanRunning": "Planner đang kiểm tra thay đổi",
+        "replanRequested": "Planner đã xử lý yêu cầu",
+        "replanFailed": "Planner chưa xử lý được yêu cầu",
         "dependencyAdded": "Đã thêm phụ thuộc",
         "dependencyRemoved": "Đã xóa phụ thuộc",
         "attachmentUploaded": "Đã tải lên tệp đính kèm"
@@ -2235,6 +2241,7 @@
       "lead": "VieroClick tự lập kế hoạch, phân công theo năng lực, phát hiện rủi ro và viết báo cáo mỗi ngày — để bạn không phải đi hỏi từng người một.",
       "ctaPrimary": "Dùng thử miễn phí",
       "ctaSecondary": "Xem sản phẩm",
+      "ctaDemo": "Thử workspace demo",
       "finePrint1": "Miễn phí vĩnh viễn.",
       "finePrint2": "Không cần thẻ tín dụng."
     },

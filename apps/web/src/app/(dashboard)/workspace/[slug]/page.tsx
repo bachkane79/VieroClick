@@ -118,6 +118,12 @@ export default async function WorkspaceOverviewPage({ params }: Props) {
 
   return (
     <div className="mx-auto max-w-[1240px] px-4 py-5 lg:px-6">
+      <div className="mb-3 flex justify-end">
+        <Link href={/^demo-[a-f0-9]{24}$/.test(slug) ? "/demo/rehearsal" : "/demo"} className={buttonVariants({ variant: "outline", size: "sm" })}>
+          <Sparkles className="mr-2 h-4 w-4" />
+          {t("landing.hero.ctaDemo")}
+        </Link>
+      </div>
       {/* Giant Unified White Shell Container */}
       <div className="rounded-3xl border border-border bg-surface p-6 shadow-soft lg:p-8">
         {/* Greeting — compact attention header */}

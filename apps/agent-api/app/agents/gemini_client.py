@@ -24,7 +24,7 @@ from typing import Any, Awaitable, Callable, TypeVar
 
 from google import genai
 from google.genai import types
-from openai import AsyncOpenAI
+from openai import APIConnectionError, AsyncOpenAI
 from openai.types.chat import ChatCompletionMessage
 
 from app.settings import settings
@@ -89,7 +89,7 @@ class EmptyCompletionError(RuntimeError):
 
 
 def _is_retryable(err: Exception) -> bool:
-    if isinstance(err, EmptyCompletionError):
+    if isinstance(err, (APIConnectionError, EmptyCompletionError)):
         return True
     status = getattr(err, "status_code", None)
     if isinstance(status, int):
@@ -133,6 +133,35 @@ def get_llm_client() -> AsyncOpenAI:
         timeout=settings.llm_request_timeout_s,
         max_retries=0,  # `_with_retry` owns retry policy; the SDK must not double it
     )
+
+
+@lru_cache(maxsize=1)
+def _get_alibaba_client() -> AsyncOpenAI:
+    return AsyncOpenAI(
+        api_key=settings.alibaba_api_key,
+        base_url=settings.alibaba_base_url,
+        timeout=settings.llm_request_timeout_s,
+        max_retries=0,
+    )
+
+
+def _should_use_alibaba(error: Exception) -> bool:
+    status = _status_of(error)
+    return bool(settings.alibaba_api_key) and (
+        _is_retryable(error)
+        or status in {401, 402, 403, 404}
+        or (status is not None and status >= 500)
+    )
+
+
+def _alibaba_kwargs(kwargs: dict) -> dict:
+    # DashScope uses a different thinking flag. Disable it for JSON and tool
+    # turns because their transcripts may include messages from xKiro.
+    return {
+        **kwargs,
+        "model": settings.alibaba_model,
+        "extra_body": {"enable_thinking": bool(kwargs.get("extra_body") and kwargs.get("stream"))},
+    }
 
 
 @lru_cache(maxsize=1)
@@ -270,6 +299,50 @@ def _thinking_extra_body() -> dict:
     }
 
 
+async def _chat_with_backup(
+    kwargs: dict,
+    parse: Callable[[Any, str], T],
+    *,
+    label: str,
+    use_legacy_fallback: bool = False,
+) -> T:
+    async def call(client: AsyncOpenAI, payload: dict, attempt: int) -> T:
+        response = await client.chat.completions.create(**_dedupe_breaker(payload, attempt))
+        if not response.choices:
+            raise EmptyCompletionError(f"{payload['model']} returned no choices")
+        return parse(response, payload["model"])
+
+    async def primary(attempt: int) -> T:
+        return await call(get_llm_client(), kwargs, attempt)
+
+    try:
+        if settings.alibaba_api_key:
+            # Give duplicate xKiro requests their existing retry treatment.
+            try:
+                return await primary(0)
+            except Exception as error:
+                if _status_of(error) != 409:
+                    raise
+        return await _with_retry(primary, label=label)
+    except Exception as error:
+        if _should_use_alibaba(error):
+            logger.warning("xKiro %s failed (%s); using Alibaba %s",
+                           label, type(error).__name__, settings.alibaba_model)
+            payload = _alibaba_kwargs(kwargs)
+            return await _with_retry(
+                lambda attempt: call(_get_alibaba_client(), payload, attempt),
+                label=f"model={settings.alibaba_model} (Alibaba backup)",
+            )
+        fallback = settings.llm_fallback_model
+        if (settings.alibaba_api_key or not use_legacy_fallback or not fallback
+                or fallback == kwargs["model"] or not _is_retryable(error)):
+            raise
+        return await _with_retry(
+            lambda attempt: call(get_llm_client(), {**kwargs, "model": fallback}, attempt),
+            label=f"model={fallback} (fallback)",
+        )
+
+
 async def generate(
     system_prompt: str,
     user_prompt: str,
@@ -286,7 +359,6 @@ async def generate(
     separately as reasoning_content), so `as_json` + extract_json_payload still
     work unchanged. The extra_body key is provider-specific — see settings.
     """
-    client = get_llm_client()
     model_id = model or settings.llm_model
     kwargs: dict = {
         "model": model_id,
@@ -301,8 +373,7 @@ async def generate(
     if thinking and settings.llm_thinking_enabled:
         kwargs["extra_body"] = _thinking_extra_body()
 
-    async def _call(attempt: int) -> str:
-        response = await client.chat.completions.create(**_dedupe_breaker(kwargs, attempt))
+    def parse(response: Any, model_id: str) -> str:
         choice = response.choices[0]
         # A truncated response is still syntactically "returned", so it would flow
         # on and fail in extract_json_payload as the generic "not valid JSON".
@@ -326,33 +397,11 @@ async def generate(
 
     label = f"model={model_id}"
 
-    async def _attempt() -> str:
-        try:
-            return await _with_retry(_call, label=label)
-        except Exception as primary_error:
-            fallback = settings.llm_fallback_model
-            if not fallback or fallback == model_id or not _is_retryable(primary_error):
-                raise
-            # The primary is degraded, not the request. Re-run once on a different
-            # model rather than failing the whole agent run.
-            logger.error(
-                "LLM %s exhausted retries (%s) — falling back to %s",
-                model_id, primary_error, fallback,
-            )
-            fb_kwargs = {**kwargs, "model": fallback}
-
-            async def _fb_call(attempt: int) -> str:
-                response = await client.chat.completions.create(
-                    **_dedupe_breaker(fb_kwargs, attempt)
-                )
-                content = response.choices[0].message.content or ""
-                if not content.strip():
-                    raise EmptyCompletionError(f"{fallback} also returned an empty completion")
-                return content
-
-            return await _with_retry(_fb_call, label=f"model={fallback} (fallback)")
-
-    return await _single_flight(_payload_key(kwargs), _attempt, label=label)
+    return await _single_flight(
+        _payload_key(kwargs),
+        lambda: _chat_with_backup(kwargs, parse, label=label, use_legacy_fallback=True),
+        label=label,
+    )
 
 
 async def chat_with_tools(
@@ -375,7 +424,6 @@ async def chat_with_tools(
     cannot call tools (`tool_choice="none"`) — constraining the output to a JSON
     object while the model is still choosing tools fights the tool-call channel.
     """
-    client = get_llm_client()
     model_id = model or settings.llm_model
     kwargs: dict = {
         "model": model_id,
@@ -389,8 +437,7 @@ async def chat_with_tools(
     if thinking and settings.llm_thinking_enabled:
         kwargs["extra_body"] = _thinking_extra_body()
 
-    async def _call(attempt: int) -> ChatCompletionMessage:
-        response = await client.chat.completions.create(**_dedupe_breaker(kwargs, attempt))
+    def parse(response: Any, model_id: str) -> ChatCompletionMessage:
         message = response.choices[0].message
         # Empty content is legitimate here *only* when the turn is a tool call —
         # that is how the model asks us to run something. Empty with no tool calls
@@ -406,7 +453,7 @@ async def chat_with_tools(
 
     label = f"model={model_id} tools={len(tools)}"
     return await _single_flight(
-        _payload_key(kwargs), lambda: _with_retry(_call, label=label), label=label
+        _payload_key(kwargs), lambda: _chat_with_backup(kwargs, parse, label=label), label=label
     )
 
 
@@ -425,7 +472,6 @@ async def generate_stream(
     happens. No retry wrapper — a stream that drops mid-flight surfaces as an
     error event to the client (which can just re-run the review).
     """
-    client = get_llm_client()
     model_id = model or settings.llm_model
     kwargs: dict = {
         "model": model_id,
@@ -442,20 +488,37 @@ async def generate_stream(
             "thinking": {"type": "enabled"},
         }
 
-    logger.info("LLM stream model=%s", model_id)
+    emitted = False
+    try:
+        async for delta in _stream_deltas(get_llm_client(), kwargs):
+            emitted = True
+            yield delta
+        if not emitted:
+            raise EmptyCompletionError(f"{model_id} streamed no content")
+    except Exception as error:
+        if emitted or not _should_use_alibaba(error):
+            raise
+        logger.warning("xKiro stream %s failed (%s); using Alibaba %s",
+                       model_id, type(error).__name__, settings.alibaba_model)
+        async for delta in _stream_deltas(_get_alibaba_client(), _alibaba_kwargs(kwargs)):
+            emitted = True
+            yield delta
+        if not emitted:
+            raise EmptyCompletionError(f"{settings.alibaba_model} streamed no content")
+
+
+async def _stream_deltas(client: AsyncOpenAI, kwargs: dict):
     stream = await client.chat.completions.create(**kwargs)
-    async for chunk in stream:
-        if not chunk.choices:
-            continue
-        delta = chunk.choices[0].delta
-        # DeepSeek reasoning surfaces as reasoning_content; some gateways use
-        # `reasoning`. Emit either as a "thinking" delta.
-        reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
-        if reasoning:
-            yield ("thinking", reasoning)
-        content = getattr(delta, "content", None)
-        if content:
-            yield ("output", content)
+    async with stream:
+        async for chunk in stream:
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+            if reasoning:
+                yield ("thinking", reasoning)
+            if delta.content:
+                yield ("output", delta.content)
 
 
 async def embed(text: str) -> list[float]:

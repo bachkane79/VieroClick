@@ -84,7 +84,7 @@ export default async function WorkspaceDocsPage({ params, searchParams }: Props)
             parentId: d.parentId,
             title: d.title,
             content: d.content,
-            updatedAt: d.updatedAt.toISOString(),
+            updatedAt: new Date(d.updatedAt).toISOString(),
           }))}
         />
       </div>

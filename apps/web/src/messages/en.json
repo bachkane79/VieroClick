@@ -1162,6 +1162,12 @@
         "updated": "Task updated",
         "created": "Task created",
         "deleted": "Task deleted",
+        "replanDescription": "Ask Planner to check how the deletion affects dependencies and milestones.",
+        "replanAction": "Run Planner",
+        "replanReason": "Task deleted: {title}. Review affected dependencies and milestones.",
+        "replanRunning": "Planner is reviewing the change",
+        "replanRequested": "Planner request processed",
+        "replanFailed": "Planner could not process the request",
         "dependencyAdded": "Dependency added",
         "dependencyRemoved": "Dependency removed",
         "attachmentUploaded": "Attachment uploaded"
@@ -2235,6 +2241,7 @@
       "lead": "VieroClick plans the roadmap, assigns by capacity, spots risk early and writes the daily report — so you never have to chase status updates again.",
       "ctaPrimary": "Start for free",
       "ctaSecondary": "See the product",
+      "ctaDemo": "Try the demo workspace",
       "finePrint1": "Free forever.",
       "finePrint2": "No credit card."
     },
