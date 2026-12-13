@@ -1,4 +1,5 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { completeOnboardingSchema } from "@vieroc/validators";
 import { getUserId } from "@/server/lib/context";
 import { track } from "@/server/lib/analytics";
@@ -48,10 +49,10 @@ export async function completeOnboarding(input: unknown) {
     kind: data.mode,
   });
 
-  // 2. First project — empty, default statuses only.
+  // 2. The first project resumes the same setup flow as later projects.
   const project = await projectService.createProject(workspace.id, {
     name: data.projectName,
-  });
+  }, { id: randomUUID(), kind: "short", stage: 0 });
 
   // 3. Team mode: fire off invites (skippable — empty array is fine).
   if (data.mode === "team") {

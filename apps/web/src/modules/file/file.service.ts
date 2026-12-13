@@ -1,6 +1,7 @@
 import "server-only";
 
-import { db } from "@vieroc/db";
+import { db, fileIntelligence } from "@vieroc/db";
+import { eq } from "drizzle-orm";
 import { requireActor } from "@/server/lib/context";
 import { NotFoundError, ValidationError } from "@/server/lib/errors";
 import {
@@ -13,56 +14,12 @@ import { registerFileSchema, attachToTaskSchema } from "./file.schema";
 import { assertCanContribute } from "./file.policy";
 import * as events from "./file.events";
 import * as repo from "./file.repo";
-
-export const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024;
-
-/** WP-D6: MIME whitelist — enforced on BOTH write paths (uploadAndAttachToTask
- *  and registerFile). Before this, registerFile trusted client-supplied
- *  mimeType/sizeBytes with zero validation — the actual security gap. */
-export const ALLOWED_MIME_TYPES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-  "image/svg+xml",
-  "application/pdf",
-  "text/plain",
-  "text/csv",
-  "application/msword",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "application/vnd.ms-excel",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  "application/vnd.ms-powerpoint",
-  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  "application/zip",
-  "application/json",
-]);
+import { processFileAfterResponse, queueFileMetadata, validateDocument } from "./file-intelligence";
 
 async function getTaskInProject(taskId: string, projectId: string) {
   const task = await taskRepo.findById(taskId);
   if (!task || task.projectId !== projectId) throw new NotFoundError("Task");
   return task;
-}
-
-/** WP-D6: single validation gate for file metadata, used by every write path
- *  (upload with real bytes, or register-by-reference) so neither can bypass
- *  the size/MIME rules the other one enforces. */
-export function assertUploadableMeta(meta: {
-  sizeBytes: number | null | undefined;
-  mimeType: string | null | undefined;
-}) {
-  if (!meta.sizeBytes || meta.sizeBytes <= 0)
-    throw new ValidationError("Choose a file to upload", "fileRequired");
-  if (meta.sizeBytes > MAX_FILE_SIZE_BYTES)
-    throw new ValidationError("File must be 25 MB or smaller", "fileTooLarge");
-  if (!meta.mimeType || !ALLOWED_MIME_TYPES.has(meta.mimeType)) {
-    throw new ValidationError(`File type "${meta.mimeType ?? "unknown"}" is not allowed`);
-  }
-}
-
-function assertUploadableFile(file: File) {
-  if (!file.name) throw new ValidationError("Choose a file to upload", "fileRequired");
-  assertUploadableMeta({ sizeBytes: file.size, mimeType: file.type });
 }
 
 /** WP-D6: per-workspace storage cap. Overridable via env for testing (see
@@ -86,26 +43,34 @@ export async function registerFile(p: { workspaceId: string; input: unknown }) {
   const data = registerFileSchema.parse(p.input);
   const ctx = await requireActor(p.workspaceId);
   assertCanContribute(ctx);
-  assertUploadableMeta({ sizeBytes: data.sizeBytes, mimeType: data.mimeType });
-  await assertWithinWorkspaceQuota(ctx.workspaceId, data.sizeBytes ?? 0);
+  const [workspace, object, ...rest] = data.storageKey.split("/");
+  if (workspace !== ctx.workspaceId || rest.length || !object || !/^[a-f0-9-]{36}-[a-zA-Z0-9._-]+$/.test(object)) {
+    throw new ValidationError("Invalid workspace file");
+  }
+  const bytes = await readLocalFileObject(data.storageKey);
+  const validated = await validateDocument(new File([new Uint8Array(bytes)], data.fileName));
+  await assertWithinWorkspaceQuota(ctx.workspaceId, validated.size);
 
-  return db.transaction(async (tx) => {
+  const registered = await db.transaction(async (tx) => {
     const file = await repo.createFile(
       {
         workspaceId: ctx.workspaceId,
         uploadedBy: ctx.userId,
         fileName: data.fileName,
-        mimeType: data.mimeType ?? null,
+        mimeType: validated.type,
         storageKey: data.storageKey,
-        sizeBytes: data.sizeBytes ?? null,
+        sizeBytes: validated.size,
       },
       tx
     );
 
     await events.fileUploaded(tx, ctx, file.id, file.fileName);
+    await queueFileMetadata(file.id, "library", tx);
 
     return file;
   });
+  processFileAfterResponse(registered.id);
+  return registered;
 }
 
 /** Upload a file object and attach it to a task in one project-scoped flow. */
@@ -117,13 +82,13 @@ export async function uploadAndAttachToTask(p: {
 }) {
   const ctx = await requireActor(p.workspaceId, p.projectId);
   assertCanContribute(ctx);
-  assertUploadableFile(p.file);
+  const validated = await validateDocument(p.file);
   await assertWithinWorkspaceQuota(ctx.workspaceId, p.file.size);
   const task = await getTaskInProject(p.taskId, p.projectId);
-  const stored = await putLocalFileObject(ctx.workspaceId, p.file);
+  const stored = await putLocalFileObject(ctx.workspaceId, validated);
 
   try {
-    return await db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx) => {
       const file = await repo.createFile(
         {
           workspaceId: ctx.workspaceId,
@@ -146,9 +111,12 @@ export async function uploadAndAttachToTask(p: {
 
       await events.fileUploaded(tx, ctx, file.id, file.fileName);
       await events.attachmentAdded(tx, ctx, task.id, file.id);
+      await queueFileMetadata(file.id, "task", tx);
 
       return { file, attachment };
     });
+    processFileAfterResponse(result.file.id);
+    return result;
   } catch (err) {
     await removeLocalFileObject(stored.storageKey);
     throw err;
@@ -165,6 +133,8 @@ export async function attachToTask(p: { workspaceId: string; projectId: string; 
 
   const file = await repo.findFile(data.fileId);
   if (!file || file.workspaceId !== p.workspaceId) throw new NotFoundError("File");
+  const [info] = await db.select({ visibility: fileIntelligence.visibility }).from(fileIntelligence).where(eq(fileIntelligence.fileId, file.id));
+  if (info?.visibility === "cv") throw new NotFoundError("File");
 
   return db.transaction(async (tx) => {
     const attachment = await repo.attach(

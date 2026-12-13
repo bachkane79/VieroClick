@@ -11,6 +11,7 @@ import {
   projectRisks,
   activityEvents,
   users,
+  projectSetups,
 } from "@vieroc/db";
 import { requireActor, requireScopedActor, type ActorContext } from "@/server/lib/context";
 import { ConflictError, NotFoundError, ValidationError } from "@/server/lib/errors";
@@ -99,12 +100,18 @@ export const getProject = cache(async function getProject(workspaceId: string, p
   return project;
 });
 
+export async function assertSetupIsComplete(projectId: string) {
+  const [setup] = await db.select({ completedAt: projectSetups.completedAt })
+    .from(projectSetups).where(eq(projectSetups.projectId, projectId));
+  if (setup && !setup.completedAt) throw new ValidationError("Finish project setup before starting AI planning");
+}
+
 // WP-C6 reference migration: requireScopedActor opens the actor-scoped
 // (app_runtime + SET LOCAL) transaction; the §4.3 mutation transaction below
 // runs as a SAVEPOINT on that same connection via `exec.transaction(...)`
 // (NOT `db.transaction`, which would silently run on the owner connection and
 // bypass RLS for the write).
-export async function createProject(workspaceId: string, input: unknown) {
+export async function createProject(workspaceId: string, input: unknown, setup?: { id: string; kind: "short" | "recurring"; stage: 0 | 1 }) {
   const data = createProjectSchema.parse(input);
 
   // `dispatchAgent` must run AFTER the withActor transaction commits, so it is
@@ -136,13 +143,19 @@ export async function createProject(workspaceId: string, input: unknown) {
     }
 
     const project = await exec.transaction(async (tx) => {
+      if (setup) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${setup.id}, 0))`);
+        const existing = await repo.findById(setup.id, tx);
+        if (existing?.workspaceId === workspaceId && existing.createdBy === ctx.userId) return existing;
+      }
       const project = await repo.create(
         {
+          id: setup?.id,
           workspaceId,
           name: data.name,
           description: data.description ?? null,
           scope: data.scope ?? null,
-          status: data.status,
+          status: setup ? "draft" : data.status,
           leadMemberId: data.leadMemberId ?? ctx.workspaceMemberId,
           startDate: data.startDate ?? null,
           targetEndDate: data.targetEndDate ?? null,
@@ -150,7 +163,7 @@ export async function createProject(workspaceId: string, input: unknown) {
           constraints: data.constraints,
           expectedDeliverables: data.expectedDeliverables,
           initialContext: data.initialContext ?? null,
-          aiEnabled: data.aiEnabled,
+          aiEnabled: setup ? false : data.aiEnabled,
           createdBy: ctx.userId,
         },
         tx
@@ -168,6 +181,7 @@ export async function createProject(workspaceId: string, input: unknown) {
       );
 
       await repo.seedDefaultStatuses(project.id, tx);
+      if (setup) await tx.insert(projectSetups).values({ projectId: project.id, kind: setup.kind, stage: setup.stage });
       await events.projectCreated(tx, ctx, project);
 
       const notificationRecipients = [...memberRoles.keys()].filter(
@@ -194,7 +208,7 @@ export async function createProject(workspaceId: string, input: unknown) {
 
     // AI Leader OFF → manual project, no agents dispatched. The user can flip it
     // on later from the overview banner (which dispatches planning then).
-    if (data.aiEnabled) {
+    if (data.aiEnabled && !setup) {
       pendingDispatch = {
         projectId: project.id,
         projectName: project.name,
@@ -239,6 +253,7 @@ export async function createProject(workspaceId: string, input: unknown) {
 export async function setAiLeader(p: { workspaceId: string; projectId: string; enabled: boolean }) {
   const ctx = await requireActor(p.workspaceId, p.projectId);
   assertCanManageProject(ctx);
+  if (p.enabled) await assertSetupIsComplete(p.projectId);
 
   const existing = await repo.findById(p.projectId);
   if (!existing) throw new NotFoundError("Project");

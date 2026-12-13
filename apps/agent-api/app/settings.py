@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -10,6 +12,11 @@ class Settings(BaseSettings):
 
     # Auth
     agent_api_secret: str = "change-me"
+
+    # Project setup and upload metadata use the native Claude Messages API.
+    anthropic_api_key: str = ""
+    openai_api_key: str = ""
+    setup_ai_provider: Literal["openai", "anthropic"] = "openai"
 
     # LLM provider: xKiro OpenAI-compatible gateway (chat generation)
     llm_api_key: str = ""

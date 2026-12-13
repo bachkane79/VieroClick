@@ -1,44 +1,23 @@
 import { notFound } from "next/navigation";
-import { getTranslations } from "next-intl/server";
+import { ProjectSetupWizard } from "@/modules/project/components/project-setup-preview";
+import { assertCanCreateProject } from "@/modules/project/project.policy";
 import { getWorkspace, listWorkspaceMembers } from "@/modules/workspace/workspace.service";
-import { ProjectIntakeForm } from "@/modules/project/components/project-intake-form";
-import { NotFoundError } from "@/server/lib/errors";
+import { requireActor } from "@/server/lib/context";
+import { ForbiddenError, NotFoundError } from "@/server/lib/errors";
 
-interface Props {
-  params: Promise<{ slug: string }>;
-}
-
-export default async function NewProjectPage({ params }: Props) {
+export default async function NewProjectPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  const t = await getTranslations("projectsPage");
-
-  let workspace;
   try {
-    workspace = await getWorkspace(slug);
-  } catch (err) {
-    if (err instanceof NotFoundError) notFound();
-    throw err;
+    const workspace = await getWorkspace(slug);
+    const ctx = await requireActor(workspace.id);
+    assertCanCreateProject(ctx);
+    const members = (await listWorkspaceMembers(workspace.id))
+      .filter((member) => member.id !== ctx.workspaceMemberId)
+      .map((member) => ({ id: member.id, name: member.fullName }));
+    const model = process.env.SETUP_AI_PROVIDER === "anthropic" ? "Opus 5.5" : "GPT-6 Luna";
+    return <ProjectSetupWizard live={{ workspaceId: workspace.id, slug, members, model }} />;
+  } catch (error) {
+    if (error instanceof NotFoundError || error instanceof ForbiddenError) notFound();
+    throw error;
   }
-
-  const members = (await listWorkspaceMembers(workspace.id)).map((member) => ({
-    id: member.id,
-    role: member.role,
-    email: member.email,
-    fullName: member.fullName,
-    title: member.title,
-    department: member.department,
-  }));
-
-  return (
-    <div className="mx-auto max-w-[1240px] px-4 py-5 lg:px-6">
-      {/* Giant Unified White Shell Container */}
-      <div className="rounded-3xl border border-border bg-surface p-6 lg:p-8 shadow-soft space-y-6">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{workspace.name}</p>
-          <h1 className="mt-0.5 text-2xl font-bold tracking-tight text-foreground">{t("intakeTitle")}</h1>
-        </div>
-        <ProjectIntakeForm workspaceId={workspace.id} workspaceSlug={slug} members={members} />
-      </div>
-    </div>
-  );
 }

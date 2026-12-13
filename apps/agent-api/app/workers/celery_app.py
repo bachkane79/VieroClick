@@ -59,4 +59,8 @@ celery_app.conf.beat_schedule = {
         "task": "app.workers.tasks.run_scheduled_automation_tick",
         "schedule": 15.0,
     },
+    "recover-file-metadata": {
+        "task": "app.workers.tasks.recover_file_metadata",
+        "schedule": 120.0,
+    },
 }

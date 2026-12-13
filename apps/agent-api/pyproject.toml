@@ -29,6 +29,8 @@ dependencies = [
     # refuses by default and which this app never uses — image captioning goes
     # through the DeepSeek flash model instead (see doc_preprocess.py).
     "markitdown[pdf,docx,pptx,xlsx,xls]>=0.1.6",
+    "Pillow>=11.3.0",
+    "pillow-heif>=1.0.0",
 ]
 
 [project.optional-dependencies]

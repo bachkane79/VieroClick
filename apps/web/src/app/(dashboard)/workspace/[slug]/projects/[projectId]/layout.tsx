@@ -1,5 +1,7 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { eq } from "drizzle-orm";
+import { db, projectSetups } from "@vieroc/db";
 import { Lock } from "lucide-react";
 import { buttonVariants, cn } from "@vieroc/ui";
 import { getWorkspace } from "@/modules/workspace/workspace.service";
@@ -8,6 +10,8 @@ import { ForbiddenError, NotFoundError } from "@/server/lib/errors";
 import { getTranslations } from "next-intl/server";
 import { ProjectNav } from "./project-nav";
 import { AgentActivityTray } from "./agent-activity-tray";
+import { requireActor } from "@/server/lib/context";
+import { canManageProject } from "@/server/lib/permissions";
 
 interface Props {
   children: React.ReactNode;
@@ -32,6 +36,15 @@ export default async function ProjectLayout({ children, params }: Props) {
   }
 
   const t = await getTranslations();
+  if (project.status === "draft") {
+    const [setup] = await db.select({ completed: projectSetups.completedAt }).from(projectSetups)
+      .where(eq(projectSetups.projectId, projectId));
+    if (setup && !setup.completed) {
+      const ctx = await requireActor(workspace.id, projectId);
+      if (canManageProject(ctx)) redirect(`/workspace/${slug}/projects/setup/${projectId}`);
+      return <p className="p-6 text-sm text-muted-foreground">Project lead đang thiết lập dự án.</p>;
+    }
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-canvas text-foreground">

@@ -120,6 +120,20 @@
       "when": 1785831162287,
       "tag": "0016_military_star_brand",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797090562932,
+      "tag": "0017_project_setup",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797092525641,
+      "tag": "0018_setup_token_usage",
+      "breakpoints": true
     }
   ]
 }

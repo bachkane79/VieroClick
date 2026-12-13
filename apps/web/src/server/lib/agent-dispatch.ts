@@ -1,5 +1,5 @@
 import "server-only";
-import { agentJobs, db, type Executor } from "@vieroc/db";
+import { agentJobs, db, projectSetups, type Executor } from "@vieroc/db";
 import { and, eq } from "drizzle-orm";
 
 type AgentRole =
@@ -60,6 +60,11 @@ export class DispatchRejectedError extends Error {
  * closed here so it can't leak in `running` state or be replayed later.
  */
 export async function dispatchAgent(input: DispatchInput) {
+  if (input.targetRole === "planning" || input.targetRole === "assignment") {
+    const [setup] = await db.select({ completedAt: projectSetups.completedAt }).from(projectSetups)
+      .where(eq(projectSetups.projectId, input.projectId));
+    if (setup && !setup.completedAt) return { dispatched: false, skipped: true };
+  }
   const baseUrl = process.env.AGENT_API_URL || "http://localhost:8000";
   const secret = process.env.AGENT_API_SECRET || "";
 

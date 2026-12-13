@@ -1,6 +1,6 @@
 import "server-only";
-import { and, asc, eq, isNull, lt, sum } from "drizzle-orm";
-import { db, files, taskAttachments, tasks, type Executor } from "@vieroc/db";
+import { and, asc, eq, isNull, lt, ne, sum } from "drizzle-orm";
+import { db, fileIntelligence, files, taskAttachments, tasks, type Executor } from "@vieroc/db";
 
 export type FileInsert = typeof files.$inferInsert;
 export type FileRow = typeof files.$inferSelect;
@@ -93,7 +93,8 @@ export async function listOrphanFiles(olderThan: Date, exec: Executor = db) {
     .select({ id: files.id, storageKey: files.storageKey, createdAt: files.createdAt })
     .from(files)
     .leftJoin(taskAttachments, eq(taskAttachments.fileId, files.id))
-    .where(and(isNull(taskAttachments.id), lt(files.createdAt, olderThan)));
+    .leftJoin(fileIntelligence, and(eq(fileIntelligence.fileId, files.id), ne(fileIntelligence.visibility, "task")))
+    .where(and(isNull(taskAttachments.id), isNull(fileIntelligence.fileId), lt(files.createdAt, olderThan)));
 }
 
 export async function removeFile(id: string, exec: Executor = db): Promise<void> {

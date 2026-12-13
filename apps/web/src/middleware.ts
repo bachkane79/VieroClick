@@ -36,6 +36,7 @@ function isSessionFreePath(pathname: string) {
     pathname.startsWith("/register") ||
     pathname === "/demo" ||
     pathname === "/demo/rehearsal" ||
+    (process.env.NODE_ENV === "development" && pathname === "/demo/project-setup") ||
     pathname === "/"
   );
 }

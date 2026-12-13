@@ -94,7 +94,7 @@ export function OnboardingWizard() {
       } catch {
         /* ignore */
       }
-      router.push(`/workspace/${res.data.workspaceSlug}`);
+      router.push(`/workspace/${res.data.workspaceSlug}/projects/setup/${res.data.projectId}`);
     } else {
       toast.error(actionError(res, t("onboarding.toast.createFailed")));
       setSubmitting(false);

@@ -1,8 +1,11 @@
 import asyncio
 from typing import Any
 
+import httpx
+
 from app.agents import assigner, reporter
 from app.db import queries
+from app.settings import settings
 from app.workers.celery_app import celery_app
 from app.workers.dead_letter import record_dead_letter
 
@@ -13,6 +16,17 @@ def run_async(coro: Any) -> Any:
         return loop.run_until_complete(coro)
     finally:
         loop.close()
+
+
+@celery_app.task(name="app.workers.tasks.recover_file_metadata")
+def recover_file_metadata() -> dict[str, int]:
+    response = httpx.post(
+        f"{settings.vieroc_api_url}/api/agent/recover-file-metadata",
+        headers={"Authorization": f"Bearer {settings.vieroc_api_key}"},
+        timeout=185,
+    )
+    response.raise_for_status()
+    return {"processed": int(response.json()["processed"])}
 
 
 class AgentTask(celery_app.Task):

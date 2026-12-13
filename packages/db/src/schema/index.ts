@@ -4,6 +4,7 @@ export * from "./organizations";
 export * from "./collaboration";
 export * from "./chat";
 export * from "./projects";
+export * from "./project-setup";
 export * from "./permissions";
 export * from "./tasks";
 export * from "./files";
